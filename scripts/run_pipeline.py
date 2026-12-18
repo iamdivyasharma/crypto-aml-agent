@@ -21,12 +21,15 @@ import pandas as pd
 from cryptoaml.agent.agent import make_agent
 from cryptoaml.agent.evaluate_agent import check_report, summarise
 from cryptoaml.agent.tools import InvestigationContext
+from cryptoaml.anomaly import anomaly_scores, budget_flags, fit_anomaly, recall_by_period
 from cryptoaml.data import AGG_COLS, LOCAL_COLS, load
+from cryptoaml.drift import monitor, top_features
 from cryptoaml.evaluate import classification_report, f1_by_time_step
 from cryptoaml.explain import Explainer
 from cryptoaml.features import GRAPH_COLS, add_graph_features
 from cryptoaml.gnn import build_sign_mlp, oversample_minority, propagate
-from cryptoaml.models import build_models, pick_threshold_by_budget, temporal_split
+from cryptoaml.models import TRAIN_LAST_STEP, build_models, pick_threshold_by_budget, temporal_split
+from cryptoaml.rolling import pooled_f1, rolling_f1, static_counts
 
 FEATURE_SETS = {
     "local": LOCAL_COLS,
@@ -44,6 +47,9 @@ def main() -> None:
     ap.add_argument("--n-investigate", type=int, default=50)
     ap.add_argument("--reports", default="reports")
     ap.add_argument("--artifacts", default="artifacts")
+    ap.add_argument("--known-break", type=int, default=43, help="time step of the known market shutdown")
+    ap.add_argument("--label-delay", type=int, default=0, help="steps before labels arrive, for rolling retraining")
+    ap.add_argument("--skip-rolling", action="store_true", help="skip the rolling-retraining experiment (slow)")
     args = ap.parse_args()
     reports, artifacts = Path(args.reports), Path(args.artifacts)
     reports.mkdir(parents=True, exist_ok=True)
@@ -90,8 +96,54 @@ def main() -> None:
     by_step = f1_by_time_step(split.test, final_scores)
     by_step.to_csv(reports / "f1_by_time_step.csv", index=False)
 
+    # Drift monitor: label-free, on every transaction in each step (labelled or not).
+    all_scores = final_model.predict_proba(df[final_cols])[:, 1]
+    drift_cols = top_features(final_model, final_cols, n=10)
+    drift = monitor(df, all_scores, drift_cols, TRAIN_LAST_STEP, budget_threshold, known_break=args.known_break)
+    drift.table.to_csv(reports / "drift_by_time_step.csv", index=False)
+    print(
+        f"drift: threshold={drift.threshold:.3f} first alert at step {drift.first_alert_step}, "
+        f"false alarms before step {args.known_break}: {drift.false_alarms_before}"
+    )
+
+    # Rolling retraining vs the frozen model, per test step.
+    static = static_counts(split.test, final_scores)
+    rolling_summary = None
+    if not args.skip_rolling:
+        labelled = df[df["label"] >= 0]
+        test_steps = sorted(split.test["time_step"].unique())
+        roll = rolling_f1(labelled, final_cols, test_steps, label_delay=args.label_delay)
+        comp = static[["time_step", "f1_static"]].merge(roll, on="time_step")
+        comp.to_csv(reports / "rolling_by_time_step.csv", index=False)
+        after = comp["time_step"] >= args.known_break
+        rolling_summary = {
+            "label_delay": args.label_delay,
+            "f1_static_all": pooled_f1(static),
+            "f1_rolling_all": pooled_f1(roll),
+            "f1_static_after_break": pooled_f1(static[static["time_step"] >= args.known_break]),
+            "f1_rolling_after_break": pooled_f1(roll[after]),
+            "by_step": comp.to_dict(orient="records"),
+        }
+        print(
+            f"rolling: F1 static {rolling_summary['f1_static_all']:.3f} -> rolling {rolling_summary['f1_rolling_all']:.3f}; "
+            f"after break {rolling_summary['f1_static_after_break']:.3f} -> {rolling_summary['f1_rolling_after_break']:.3f}"
+        )
+
+    # Anomaly safety net: same analyst budget, part of it given to the most unusual transactions.
+    iso = fit_anomaly(df.loc[df["time_step"] <= TRAIN_LAST_STEP, final_cols])
+    test_anom = anomaly_scores(iso, split.test[final_cols])
+    anomaly_rows = []
+    for share in (0.0, 0.1, 0.2, 0.3):
+        flags = budget_flags(final_scores, test_anom, args.review_rate, share)
+        anomaly_rows.append({"anomaly_share": share, **recall_by_period(split.test, flags, args.known_break)})
+    for r in anomaly_rows:
+        print(
+            f"anomaly share {r['anomaly_share']:.0%}: recall before {r['recall_before_break']:.3f} "
+            f"after {r['recall_after_break']:.3f} precision all {r['precision_all']:.3f}"
+        )
+
     # Score every transaction (labelled or not) for the API and the agent.
-    df["risk_score"] = final_model.predict_proba(df[final_cols])[:, 1]
+    df["risk_score"] = all_scores
     explainer = Explainer(final_model, final_cols)
     test_flagged = split.test.assign(risk_score=final_scores).sort_values("risk_score", ascending=False)
     to_investigate = test_flagged.head(args.n_investigate)
@@ -131,6 +183,16 @@ def main() -> None:
         "final_at_review_budget": {"review_rate": args.review_rate, "threshold": budget_threshold, **at_budget},
         "f1_by_time_step_min": float(by_step["f1"].min()),
         "f1_by_time_step_max": float(by_step["f1"].max()),
+        "drift": {
+            "features": drift_cols,
+            "psi_threshold": drift.threshold,
+            "first_alert_step": drift.first_alert_step,
+            "known_break": args.known_break,
+            "false_alarms_before_break": drift.false_alarms_before,
+            "by_step": drift.table.to_dict(orient="records"),
+        },
+        "rolling": rolling_summary,
+        "anomaly": {"review_rate": args.review_rate, "rows": anomaly_rows},
         "agent": agent_summary,
         "runtime_s": round(time.perf_counter() - t0, 1),
     }
@@ -174,6 +236,7 @@ def render_markdown(r: dict, by_step: pd.DataFrame) -> str:
         "| --- | --- | --- | --- |",
         *[f"| {int(s.time_step)} | {int(s.n)} | {int(s.illicit)} | {s.f1:.3f} |" for s in by_step.itertuples()],
         "",
+        *render_drift(r),
         f"## Investigation agent ({a.get('agent')}, {a.get('n_reports', 0)} top-risk test transactions)",
         "",
         "| Check | Pass rate |",
@@ -185,6 +248,62 @@ def render_markdown(r: dict, by_step: pd.DataFrame) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def render_drift(r: dict) -> list[str]:
+    d = r["drift"]
+    test_rows = [x for x in d["by_step"] if x["period"] == "test"]
+    out = [
+        "## Drift monitor (label-free)",
+        "",
+        f"Mean PSI of the model's top {len(d['features'])} features vs the training period. Alert threshold "
+        f"{d['psi_threshold']:.3f}, calibrated on training steps (leave-one-out mean + 3 sd).",
+        "",
+        f"First alert: step {d['first_alert_step']}. Known break: step {d['known_break']}. "
+        f"False alarms before the break: {d['false_alarms_before_break']}.",
+        "",
+        "| Time step | Transactions | Feature PSI | Flag rate | Alert |",
+        "| --- | --- | --- | --- | --- |",
+        *[
+            f"| {x['time_step']} | {x['n_transactions']} | {x['feature_psi']:.3f} | {x['flag_rate']:.1%} | "
+            f"{'ALERT' if x['alert'] else ''} |"
+            for x in test_rows
+        ],
+        "",
+    ]
+    ro = r.get("rolling")
+    if ro:
+        out += [
+            f"## Rolling retraining (label delay {ro['label_delay']} steps)",
+            "",
+            f"Illicit F1 over all test steps: frozen {ro['f1_static_all']:.3f}, rolling {ro['f1_rolling_all']:.3f}. "
+            f"From step {d['known_break']}: frozen {ro['f1_static_after_break']:.3f}, rolling {ro['f1_rolling_after_break']:.3f}.",
+            "",
+            "| Time step | Illicit | F1 frozen | F1 rolling |",
+            "| --- | --- | --- | --- |",
+            *[
+                f"| {x['time_step']} | {x['illicit']} | {x['f1_static']:.3f} | {x['f1_rolling']:.3f} |"
+                for x in ro["by_step"]
+            ],
+            "",
+        ]
+    an = r.get("anomaly")
+    if an:
+        out += [
+            f"## Anomaly safety net (fixed budget: {an['review_rate']:.0%} of test transactions)",
+            "",
+            "Share of the review budget given to the most anomalous transactions the classifier did not flag.",
+            "",
+            "| Anomaly share | Recall before break | Recall after break | Precision before | Precision after | Precision all |",
+            "| --- | --- | --- | --- | --- | --- |",
+            *[
+                f"| {x['anomaly_share']:.0%} | {x['recall_before_break']:.3f} | {x['recall_after_break']:.3f} | "
+                f"{x['precision_before_break']:.3f} | {x['precision_after_break']:.3f} | {x['precision_all']:.3f} |"
+                for x in an["rows"]
+            ],
+            "",
+        ]
+    return out
 
 
 if __name__ == "__main__":

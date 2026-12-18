@@ -133,3 +133,50 @@ def test_oversample_balances_classes():
     xb, yb = oversample_minority(x, y)
     assert (yb == 1).sum() == (yb == 0).sum() == 8
     assert len(xb) == len(yb)
+
+
+def test_psi_zero_for_same_and_large_for_shift():
+    from cryptoaml.drift import psi
+
+    rng = np.random.default_rng(0)
+    a = rng.normal(size=5000)
+    assert psi(a, a) < 1e-6
+    assert psi(a, rng.normal(size=5000)) < 0.05
+    assert psi(a, rng.normal(loc=2.0, size=5000)) > 1.0
+
+
+def test_monitor_alerts_on_shifted_step_only():
+    import pandas as pd
+
+    from cryptoaml.drift import monitor
+
+    rng = np.random.default_rng(1)
+    frames = []
+    for step in range(1, 13):
+        loc = 3.0 if step >= 11 else 0.0
+        frames.append(pd.DataFrame({"time_step": step, "f": rng.normal(loc=loc, size=400)}))
+    nodes = pd.concat(frames, ignore_index=True)
+    rep = monitor(nodes, np.zeros(len(nodes)), ["f"], train_last_step=8, flag_threshold=0.5, known_break=11)
+    assert rep.first_alert_step == 11
+    assert rep.false_alarms_before == 0
+
+
+def test_rolling_uses_only_past_labels():
+    from cryptoaml.data import FEATURE_COLS, make_synthetic
+    from cryptoaml.rolling import rolling_f1
+
+    ds = make_synthetic(n_steps=12, nodes_per_step=120, shift_after=10)
+    labelled = ds.nodes[ds.nodes["label"] >= 0]
+    out = rolling_f1(labelled, FEATURE_COLS[:20], [10, 11, 12], label_delay=1)
+    assert list(out["train_steps_up_to"]) == [8, 9, 10]
+    assert out["f1_rolling"].between(0, 1).all()
+
+
+def test_budget_flags_respects_budget_and_split():
+    from cryptoaml.anomaly import budget_flags
+
+    clf = np.arange(100, dtype=float)  # classifier prefers high indices
+    anom = np.arange(100, dtype=float)[::-1]  # anomaly prefers low indices
+    flags = budget_flags(clf, anom, budget=0.1, anomaly_share=0.3)
+    assert flags.sum() == 10
+    assert flags[93:].all() and flags[:3].all()

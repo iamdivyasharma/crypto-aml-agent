@@ -9,7 +9,7 @@
   "evidence_grounded_rate": 1.0,
   "cites_top_reason_rate": 1.0,
   "summary_numbers_grounded_rate": 1.0,
-  "mean_latency_s": 0.00552184599917382,
+  "mean_latency_s": 0.004102502001915127,
   "mean_tool_calls": 3,
   "total_input_tokens": 0,
   "total_output_tokens": 0

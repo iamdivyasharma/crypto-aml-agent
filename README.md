@@ -40,12 +40,36 @@ Elliptic Bitcoin dataset: 203,769 transactions, 234,355 edges. **Temporal split:
 - It is not only that positives become rare: steps 48 and 49 still have 36 and 56 illicit transactions, and F1 stays near zero. The model has learned the old patterns, not illicit behaviour in general.
 - Steps 43-49 hold 169 illicit transactions, and nearly all are missed: they make up most of the roughly 290 the model misses overall. The headline F1 of 0.79 hides a model that would have failed silently in production.
 
-**What I would do in production**
+The next section tests three fixes for this.
 
-1. Monitor score distributions and flag rates per period, and alert when they shift.
-2. Retrain on a rolling window with analyst-confirmed labels instead of a single fixed training set.
-3. Add an unsupervised anomaly score alongside the classifier to catch patterns it has never seen.
-4. Send a share of low-score transactions for review, so new illicit patterns still get labelled.
+## Fixing the failure: three experiments
+
+I tested three fixes, one for each question the failure raised. One worked; two did not, and why they did not is the main finding.
+
+| Question | Experiment | Result |
+| --- | --- | --- |
+| Would we have known, without labels? | Drift alarm on the model's top-10 features (PSI vs training period, threshold calibrated on training steps) | **No.** The alarm never fired. Mean PSI rose only from 1.55 (steps 35-42) to 1.68 (steps 43-49), inside the range of normal training steps (1.22-1.94). |
+| Does retraining on newer labels fix it? | Rolling retraining: before each test step, retrain on all labels so far | **Partly.** F1 from step 43: **0.024 → 0.317**. Overall test F1: **0.788 → 0.848**. Precision stays high (33 of 39 flags correct after the break) but recall is still low (33 of 169). |
+| Can an anomaly score catch new patterns? | Isolation Forest given 10-30% of the same 5% review budget | **No.** Recall from step 43 fell from 0.018 to 0.006 at 10%, while overall precision dropped from 0.942 to 0.892. |
+
+**What this means.** After step 43, illicit transactions did not *look* different: their feature distributions barely moved, and they were no more unusual than normal traffic. What changed was which transactions were illicit. This is **concept drift** (the link between features and label changed), not covariate drift (the inputs changed). Input monitoring and anomaly detection are blind to it; only new labels help, which is why rolling retraining was the one fix that worked.
+
+**Rolling retraining by step (labels assumed available by the next step, the best case):**
+
+| Step | 43 | 44 | 45 | 46 | 47 | 48 | 49 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Illicit | 24 | 24 | 5 | 2 | 22 | 36 | 56 |
+| F1 frozen | 0.00 | 0.04 | 0.00 | 0.11 | 0.00 | 0.00 | 0.03 |
+| F1 rolling | 0.15 | 0.30 | 0.00 | 0.67 | 0.00 | 0.50 | 0.38 |
+
+**Lessons for a production fraud system**
+
+1. Monitor model *performance* on delayed labels (analyst decisions, chargebacks, confirmed cases), not only input drift: input drift monitors miss concept drift.
+2. Make the label loop fast. Retraining helped only because new labels arrived; every week of label delay is a week of missed fraud.
+3. Use analyst feedback and sampled reviews of low-score transactions to collect labels for patterns the model has stopped seeing.
+4. Keep rules for fast response to newly reported patterns while the model catches up.
+
+**Caveat:** the rolling experiment assumes labels arrive one step later, the best case. `--label-delay N` measures the cost of slower labels.
 
 ## Investigation agent
 
@@ -127,6 +151,9 @@ src/cryptoaml/
   evaluate.py        imbalanced-classification metrics, F1 by time step
   explain.py         SHAP reason codes
   gnn.py             SIGN graph neural network (sparse multi-hop aggregation + MLP)
+  drift.py           label-free drift monitor with alert threshold calibrated on training data
+  rolling.py         rolling-retraining experiment vs the frozen model
+  anomaly.py         Isolation Forest safety net within a fixed review budget
   ethereum/          eth_getLogs client, ERC-20 event decoding, per-address features
   agent/             tools, agent (offline + OpenAI), report schema, report checks
   api.py             FastAPI service
@@ -141,4 +168,5 @@ tests/
 - SIGN uses fixed mean aggregation; end-to-end GraphSAGE or GAT (PyTorch Geometric) can learn which neighbours matter. Worth adding only if it beats SIGN on the same split.
 - Ethereum features are unlabelled here; joining them with a labelled address list (for example, publicly reported phishing addresses) would allow a second supervised model.
 - Add an LLM judge for summary usefulness, checked against human ratings.
-- Add drift monitoring on score distributions per time step.
+- Measure rolling retraining with realistic label delays (`--label-delay 2`, `4`).
+- Drift monitoring against a recent window instead of the whole training period, and on delayed-label performance.
