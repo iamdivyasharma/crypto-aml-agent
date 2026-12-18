@@ -1,0 +1,16 @@
+{
+  "agent": "offline",
+  "n_reports": 50,
+  "pass_rate": 1.0,
+  "schema_valid_rate": 1.0,
+  "score_match_rate": 1.0,
+  "level_consistent_rate": 1.0,
+  "action_consistent_rate": 1.0,
+  "evidence_grounded_rate": 1.0,
+  "cites_top_reason_rate": 1.0,
+  "summary_numbers_grounded_rate": 1.0,
+  "mean_latency_s": 0.00552184599917382,
+  "mean_tool_calls": 3,
+  "total_input_tokens": 0,
+  "total_output_tokens": 0
+}

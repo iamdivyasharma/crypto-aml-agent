@@ -4,19 +4,61 @@ Detects illicit Bitcoin transactions with graph features and gradient boosting, 
 
 ## Results
 
-> Run `make run` on the real Elliptic data, then paste the tables from `reports/results.md` here.
-> Until then this section is empty on purpose: every number in this README must come from a run.
+Elliptic Bitcoin dataset: 203,769 transactions, 234,355 edges. **Temporal split:** train on time steps 1-34 (29,894 labelled), test on 35-49 (16,670 labelled, 6.5% illicit). The final model (XGBoost, all features) was fixed before looking at test results.
 
-| Model | Features | Illicit F1 | PR-AUC | Precision @ top 5% |
-| --- | --- | --- | --- | --- |
-| xgboost | local+agg+graph | _run me_ | _run me_ | _run me_ |
-| sign_gnn_mlp (graph neural network) | local+agg, 2-hop aggregated | _run me_ | _run me_ | _run me_ |
+| Model | Features | Illicit precision | Illicit recall | Illicit F1 | PR-AUC | Precision @ top 5% |
+| --- | --- | --- | --- | --- | --- | --- |
+| Logistic regression | local | 0.141 | 0.860 | 0.242 | 0.252 | 0.167 |
+| Random forest | local | 0.726 | 0.740 | 0.733 | 0.789 | 0.920 |
+| XGBoost | local | 0.726 | 0.729 | 0.728 | 0.786 | 0.896 |
+| Logistic regression | local+agg | 0.183 | 0.873 | 0.302 | 0.292 | 0.356 |
+| Random forest | local+agg | 0.855 | 0.733 | **0.789** | 0.798 | 0.940 |
+| XGBoost | local+agg | 0.849 | 0.737 | **0.789** | **0.803** | **0.944** |
+| Logistic regression | local+agg+graph | 0.185 | 0.813 | 0.302 | 0.354 | 0.422 |
+| Random forest | local+agg+graph | 0.847 | 0.733 | 0.786 | 0.800 | 0.938 |
+| **XGBoost (final)** | local+agg+graph | 0.849 | 0.736 | 0.788 | 0.800 | 0.942 |
+| SIGN graph neural network | local+agg, 2-hop aggregated | 0.831 | 0.536 | 0.652 | 0.656 | 0.757 |
 
-| Agent check (top-risk test transactions) | Pass rate |
+**At an analyst review budget of 5% of transactions** (threshold 0.764), the final model's flags are **94.2% precise** and catch **72.6%** of illicit transactions (F1 0.820).
+
+**What the table shows**
+
+- **Tree ensembles win.** Random forest and XGBoost reach illicit F1 ≈ 0.79, in line with the random-forest baseline reported in the paper that released the dataset (Weber et al., 2019). Logistic regression gets high recall but very low precision: the illicit pattern is non-linear.
+- **The 72 aggregated features carry most of the gain** (F1 0.73 → 0.79). They already summarise each transaction's neighbours.
+- **Hand-made graph features add nothing** (0.789 → 0.788): degree, PageRank and neighbour means repeat what the aggregated features encode. Kept in the table as a negative result.
+- **The graph neural network loses to boosted trees** (F1 0.65): it is precise but misses many illicit transactions. The dataset paper's graph network (GCN) also scored below random forest. When strong neighbourhood features already exist, a GNN has little left to add.
+
+## Failure analysis: the model breaks after time step 43
+
+| Time step | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Illicit | 182 | 33 | 40 | 111 | 81 | 112 | 116 | 239 | 24 | 24 | 5 | 2 | 22 | 36 | 56 |
+| Illicit F1 | 0.96 | 0.84 | 0.79 | 0.94 | 0.93 | 0.76 | 0.95 | 0.86 | 0.00 | 0.04 | 0.00 | 0.11 | 0.00 | 0.00 | 0.03 |
+
+- From step 35 to 42 the model is strong (F1 0.76-0.96). From step 43 onward it detects almost nothing.
+- The Elliptic authors link this to a dark-market shutdown around step 43: illicit activity after it looks different from anything in the training period.
+- It is not only that positives become rare: steps 48 and 49 still have 36 and 56 illicit transactions, and F1 stays near zero. The model has learned the old patterns, not illicit behaviour in general.
+- Steps 43-49 hold 169 illicit transactions, and nearly all are missed: they make up most of the roughly 290 the model misses overall. The headline F1 of 0.79 hides a model that would have failed silently in production.
+
+**What I would do in production**
+
+1. Monitor score distributions and flag rates per period, and alert when they shift.
+2. Retrain on a rolling window with analyst-confirmed labels instead of a single fixed training set.
+3. Add an unsupervised anomaly score alongside the classifier to catch patterns it has never seen.
+4. Send a share of low-score transactions for review, so new illicit patterns still get labelled.
+
+## Investigation agent
+
+| Check (50 highest-risk test transactions) | Offline agent |
 | --- | --- |
-| Evidence grounded in tool outputs | _run me_ |
-| Summary numbers grounded | _run me_ |
-| Risk level and action consistent | _run me_ |
+| Report passes all checks | 100% |
+| Evidence matches tool outputs | 100% |
+| Every number in the summary appears in a tool output | 100% |
+| Risk level and action follow the policy | 100% |
+
+The offline agent is deterministic, so 100% shows that the checks and tools work end to end; it is the baseline an LLM agent must match. **Next:** the same checks with an OpenAI model, reporting pass rate, latency and cost.
+
+**Observation:** 49 of the 50 reports name the same top reason (`local_52`). SHAP reason codes dominated by one feature give an investigator little to work with; grouping correlated features and showing the top three would make reports more useful.
 
 ## What it does
 
