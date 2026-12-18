@@ -2,6 +2,13 @@
 
 Detects illicit Bitcoin transactions with graph features and gradient boosting, explains every flag with SHAP, and hands high-risk cases to an LLM investigation agent whose reports are checked automatically for invented numbers.
 
+**Key findings (real Elliptic data, time-based split)**
+
+- **94% precision at a 5% analyst review budget** (XGBoost, illicit F1 0.79), in line with the dataset paper's random-forest baseline; a graph neural network scored lower (F1 0.65).
+- **The model collapses after a dark-market shutdown at step 43** (F1 0.76-0.96 before, near 0 after), hidden by the headline average.
+- **It is concept drift:** a label-free drift alarm and an anomaly score both missed it; **rolling retraining** raised post-break F1 from 0.02 to 0.32.
+- **Every number in the LLM agent's reports is checked against tool outputs** in CI.
+
 ## Results
 
 Elliptic Bitcoin dataset: 203,769 transactions, 234,355 edges. **Temporal split:** train on time steps 1-34 (29,894 labelled), test on 35-49 (16,670 labelled, 6.5% illicit). The final model (XGBoost, all features) was fixed before looking at test results.
