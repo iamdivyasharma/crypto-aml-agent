@@ -90,6 +90,9 @@ Scored with checker v3 (see "Auditing the checker" below). Prompt v2 was run on 
 | Qwen2.5 3B (4-bit, Ollama, RTX 3050 laptop GPU), prompt v1 | 8% (4/50) | 41% (43/105) | 12% | 80% | 94% | 94% | 22 s |
 | Qwen2.5 3B, prompt v2 | **15% (3/20)** | **81% (65/80)** | **45%** | 65% | 55% | 100% (12 of 20 after the repair turn) | 10.7 s |
 | Qwen2.5-Coder 7B (Ollama), prompt v2 | **invalid run:** 0 tool calls in 20 reports (see below) | | | | | | 20.9 s |
+| **Qwen2.5 7B (4-bit, Ollama, same laptop), prompt v2** | **100% (20/20)** | **100% (80/80)** | **100%** | **100%** | **100%** | 100% (0 repairs) | 37.4 s |
+| Gemma 4 12B (Ollama, same laptop), prompt v2 | 100% (5/5, stopped early) | 100% (20/20) | 100% | 100% | 100% | 100% | 341 s |
+| Llama 3.2 3B (4-bit, Ollama), prompt v2 | 0% (0/5, stopped early) | 0 | 0% | | 0% | 0% (no valid report) | ~30 s |
 
 **Error analysis of the v1 run (105 evidence items in 47 valid reports):**
 
@@ -114,9 +117,23 @@ the wrong tool fell from 47 of 105 items to **zero**, and 81% of evidence values
 right. What remains is the 3B model misreading numbers: in 9 of 20 reports it writes "2 of the
 neighbours are high risk" when the tool says 1, or a share such as "10%" or "20.3%" when the tool
 says 7.79%. v2 summaries are longer and state more numbers, so more of them contain one of these
-errors (summaries fully grounded: 94% in v1, 55% in v2). Next: run a 7B model on the same 20
-transactions to separate model capacity from system design, and give the tools pre-computed
-fields (counts, percentages) so the model copies instead of computing.
+errors (summaries fully grounded: 94% in v1, 55% in v2).
+
+**Model size, not system design, was the remaining limit.** With the same prompt, tools and
+checker, Qwen2.5 7B passed all 20 reports: every one of the 80 evidence values was exact, every
+report used exactly 3 tool calls with no tool errors, and none needed the repair turn. The 3B
+model's misread counts and shares disappeared. Right-sizing on a 6 GB laptop GPU (RTX 3050):
+
+| Model (4-bit) | Pass | Time per report | Verdict |
+| --- | --- | --- | --- |
+| Llama 3.2 3B | 0/5 | ~30 s | cannot produce the report format |
+| Qwen2.5 3B | 3/20 | 10.7 s | fast but wrong in 85% of reports |
+| **Qwen2.5 7B** | **20/20** | **37.4 s** | **smallest model that does the job** |
+| Gemma 4 12B | 5/5 | 341 s | no quality gain; does not fit in 6 GB of GPU memory, so Ollama runs part of it on the CPU and it is 9x slower |
+
+The 12B and Llama runs were stopped after 5 reports, so their pass rates are indicative only.
+Next: give the tools pre-computed fields (counts, percentages) and check whether that lets the
+3B model reach the 7B's accuracy at 3.5x the speed.
 
 **A failed comparison that taught more than a passing one.** Qwen2.5-Coder 7B, run through Ollama
 on the same 20 transactions, made **zero tool calls**: its replies came back as plain text rather
@@ -139,8 +156,9 @@ The checker is code, and code has bugs. Reading reports by hand found two kinds:
 
 | Run | Checker v1 | v2 | v3 |
 | --- | --- | --- | --- |
-| Prompt v1 (50 reports) | 5 pass | 6 | 4 |
-| Prompt v2 (20 reports) | 0 pass | 7 | 3 |
+| Qwen2.5 3B, prompt v1 (50 reports) | 5 pass | 6 | 4 |
+| Qwen2.5 3B, prompt v2 (20 reports) | 0 pass | 7 | 3 |
+| Qwen2.5 7B, prompt v2 (20 reports) | 1 pass | 20 | 20 |
 
 `scripts/recheck_reports.py` rescores any saved run under all three versions. Lesson: when the
 output contract changes, change the evaluator in the same commit, and audit it against real

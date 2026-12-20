@@ -1,0 +1,23 @@
+{
+  "agent": "llm:qwen2.5:7b-instruct-q4_K_M:prompt-v2",
+  "resumed_reports": 0,
+  "n_reports": 20,
+  "pass_rate": 1.0,
+  "schema_valid_rate": 1.0,
+  "score_match_rate": 1.0,
+  "level_consistent_rate": 1.0,
+  "action_consistent_rate": 1.0,
+  "evidence_grounded_rate": 1.0,
+  "cites_top_reason_rate": 1.0,
+  "summary_numbers_grounded_rate": 1.0,
+  "mean_latency_s": 37.41545647999883,
+  "mean_tool_calls": 3,
+  "total_input_tokens": 87639,
+  "total_output_tokens": 7875,
+  "schema_repairs": 0,
+  "evidence_items": 80,
+  "evidence_labels": {
+    "ok": 80
+  },
+  "tool_errors": 0
+}
