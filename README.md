@@ -80,16 +80,31 @@ I tested three fixes, one for each question the failure raised. One worked; two 
 
 ## Investigation agent
 
-| Check (50 highest-risk test transactions) | Offline agent |
-| --- | --- |
-| Report passes all checks | 100% |
-| Evidence matches tool outputs | 100% |
-| Every number in the summary appears in a tool output | 100% |
-| Risk level and action follow the policy | 100% |
+Each report is checked by code against the tool outputs (no LLM judge): valid schema, score copied, level and action follow the policy, every evidence value equals the tool value it cites, and every number in the summary appears in a tool output. The same 50 highest-risk test transactions are used for every agent.
 
-The offline agent is deterministic, so 100% shows that the checks and tools work end to end; it is the baseline an LLM agent must match. **Next:** the same checks with an OpenAI model, reporting pass rate, latency and cost.
+| Agent | Passes all checks | Evidence grounded | Summary numbers grounded | Valid JSON | Latency per report |
+| --- | --- | --- | --- | --- | --- |
+| Offline baseline (rule-based) | 100% | 100% | 100% | 100% | <0.01 s |
+| Qwen2.5 3B, local (Ollama, RTX 3050 laptop GPU), prompt v1 | **6%** | 8% | 78% | 94% | 22 s |
+| Qwen2.5 3B, prompt v2 | _run me_ | _run me_ | _run me_ | _run me_ | _run me_ |
 
-**Observation:** 49 of the 50 reports name the same top reason (`local_52`). SHAP reason codes dominated by one feature give an investigator little to work with; grouping correlated features and showing the top three would make reports more useful.
+**Error analysis of the v1 run (105 evidence items in 47 valid reports):**
+
+| Cause | Items | What happened |
+| --- | --- | --- |
+| Number inside `top_reasons`, no way to address it | 28 (27%) | e.g. `"field": "top_reasons"` or `"feature values"` with the right value |
+| Number inside `neighbours`, no way to address it | 21 (20%) | e.g. a neighbour's `risk_score` cited from `get_neighbours`, which has no top-level `risk_score` |
+| Wrong tool named | 12 (11%) | e.g. `nbr_mean_local_4` (from `get_transaction`) cited as `get_neighbours` |
+| Invented field name or non-numeric value | 4 (4%) | e.g. `"-0.4883, -0.6942, -0.1887"` as one value |
+| Addressable | 40 (38%) | of which some still carried the wrong value |
+
+Also: 3 reports were invalid JSON, only 4 of 47 used `get_step_stats` evidence, and several summaries contained reasoning errors that no code check catches: guessing what an anonymised feature means (*"local_52 ... the 52nd minute of the transaction"*), wrong comparisons (*"a neighbour with an even higher risk score"* for 0.9963 vs 1.0), and calling a low-risk neighbour evidence of laundering.
+
+**Conclusion:** most failures were a specification problem, not invented facts: the prompt never said how to point at a number inside a list, and the tool descriptions never said which fields each tool returns. The remaining semantic errors need an LLM judge checked against human labels.
+
+**Fixes in prompt v2** (`src/cryptoaml/agent/agent.py`): evidence `field` is a path (`top_reasons[0].value`, `neighbours[0].risk_score`), the four required evidence items are listed, tool descriptions list every returned field, explicit rules against guessing feature meanings and on comparisons, one automatic repair turn when the JSON is invalid, and tools that answer bad arguments (the 3B model once asked for `time_step="latest"`) with an error the model can correct instead of crashing the run. The checker now accepts paths but still requires the exact value at that path; `scripts/recheck_reports.py` scores old reports under both rules, so the effect of the checker change and of the prompt change can be separated.
+
+**Observation:** 49 of the 50 offline reports name the same top reason (`local_52`). SHAP reason codes dominated by one feature give an investigator little to work with; grouping correlated features and showing the top three would make reports more useful.
 
 ## What it does
 
@@ -125,14 +140,16 @@ make run            # writes reports/results.md and artifacts/
 make api            # http://localhost:8000/docs
 ```
 
-**LLM agent:** by default the deterministic offline agent runs. To evaluate an OpenAI model instead:
+**LLM agent:** by default the deterministic offline agent runs. Any OpenAI-compatible model works, including local models through Ollama or LM Studio. After one `make run` (which writes `artifacts/`), evaluate just the agent in minutes:
 
 ```bash
-export OPENAI_API_KEY=...  OPENAI_MODEL=<model name>
-make run            # the agent table now measures the LLM
+# local model with Ollama (Windows: use `set` instead of `export`)
+export OPENAI_BASE_URL=http://localhost:11434/v1 OPENAI_API_KEY=ollama OPENAI_MODEL=qwen2.5:3b-instruct-q4_K_M
+uv run python scripts/run_agent.py --prompt v2          # -> reports/agent/<model>-v2/
+uv run python scripts/recheck_reports.py reports/agent/<model>-v2/sample_reports.jsonl
 ```
 
-Compare the offline and LLM agents on the same transactions: grounding rate, latency and tokens.
+Each report row in `sample_reports.jsonl` carries its checks and a label per evidence item (`ok`, `value_mismatch`, `wrong_tool`, `bad_path`), so failures can be counted by cause.
 
 **Ethereum features:** works with any Ethereum RPC URL (your own node or a provider's free tier).
 
@@ -162,10 +179,12 @@ src/cryptoaml/
   rolling.py         rolling-retraining experiment vs the frozen model
   anomaly.py         Isolation Forest safety net within a fixed review budget
   ethereum/          eth_getLogs client, ERC-20 event decoding, per-address features
-  agent/             tools, agent (offline + OpenAI), report schema, report checks
+  agent/             tools, agent (offline + any OpenAI-compatible model), report schema, checks, runner
   api.py             FastAPI service
 scripts/run_pipeline.py
 scripts/eth_features.py
+scripts/run_agent.py
+scripts/recheck_reports.py
 tests/
 ```
 

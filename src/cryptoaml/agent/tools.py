@@ -67,14 +67,27 @@ class InvestigationContext:
         }
 
     def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Run a tool for the model. Bad names or arguments come back as an error the model can read
+        and correct, never as an exception that ends the investigation."""
         tools = {
-            "get_transaction": self.get_transaction,
-            "get_neighbours": self.get_neighbours,
-            "get_step_stats": self.get_step_stats,
+            "get_transaction": (self.get_transaction, {"tx_id"}),
+            "get_neighbours": (self.get_neighbours, {"tx_id", "limit"}),
+            "get_step_stats": (self.get_step_stats, {"time_step"}),
         }
         if name not in tools:
             return {"error": f"unknown tool {name}"}
-        return tools[name](**args)
+        fn, allowed = tools[name]
+        unknown = set(args) - allowed
+        if unknown:
+            return {"error": f"{name} does not take {sorted(unknown)}; arguments: {sorted(allowed)}"}
+        try:
+            clean = {k: int(v) for k, v in args.items()}
+        except (TypeError, ValueError):
+            return {"error": f"{name} needs whole numbers for {sorted(args)}, got {args}"}
+        try:
+            return fn(**clean)
+        except TypeError as e:
+            return {"error": f"bad arguments for {name}: {e}"}
 
 
 TOOL_SPECS = [
@@ -114,4 +127,27 @@ TOOL_SPECS = [
             },
         },
     },
+]
+
+
+# v2: the same tools, with descriptions that list every field they return, so the model knows
+# which tool a number comes from and how to address it.
+_V2_DESCRIPTIONS = {
+    "get_transaction": (
+        "One transaction. Returns tx_id, time_step, risk_score, in_degree, out_degree, pagerank and "
+        "top_reasons: a list of {feature, value, shap}, strongest first."
+    ),
+    "get_neighbours": (
+        "Transactions this one sends to or receives from. Returns tx_id, n_neighbours, "
+        "n_high_risk_neighbours (risk_score >= 0.8) and neighbours: a list of {tx_id, direction, risk_score}, "
+        "highest risk first."
+    ),
+    "get_step_stats": (
+        "Baseline for all transactions in one time step. Returns time_step, n_transactions, "
+        "mean_risk_score and share_high_risk (share with risk_score >= 0.8)."
+    ),
+}
+TOOL_SPECS_V2 = [
+    {**spec, "function": {**spec["function"], "description": _V2_DESCRIPTIONS[spec["function"]["name"]]}}
+    for spec in TOOL_SPECS
 ]

@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 from cryptoaml.agent.agent import make_agent
-from cryptoaml.agent.evaluate_agent import check_report, summarise
+from cryptoaml.agent.runner import investigate
 from cryptoaml.agent.tools import InvestigationContext
 from cryptoaml.anomaly import anomaly_scores, budget_flags, fit_anomaly, recall_by_period
 from cryptoaml.data import AGG_COLS, LOCAL_COLS, load
@@ -157,20 +157,7 @@ def main() -> None:
 
     ctx = InvestigationContext(scored=scored, edges=ds.edges, reasons=reasons)
     agent = make_agent(ctx)
-    results, checks = [], []
-    with (reports / "sample_reports.jsonl").open("w") as f:
-        for tx_id in to_investigate["txId"].astype(int):
-            r = agent.run(int(tx_id))
-            results.append(r)
-            checks.append(check_report(ctx, int(tx_id), r.report))
-            f.write(
-                json.dumps(
-                    {"tx_id": int(tx_id), "report": r.report.model_dump() if r.report else None, "error": r.error}
-                )
-                + "\n"
-            )
-    agent_summary = {"agent": agent.name, **summarise(checks, results)}
-    (reports / "agent_eval.json").write_text(json.dumps(agent_summary, indent=2))
+    agent_summary = investigate(agent, ctx, [int(t) for t in to_investigate["txId"]], reports)
 
     results_json = {
         "data_source": ds.source,

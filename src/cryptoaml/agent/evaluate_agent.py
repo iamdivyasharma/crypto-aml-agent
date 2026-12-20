@@ -3,11 +3,23 @@
 Checks are deterministic, so the same report always gets the same verdict, and every
 failure points at a specific field. An LLM judge can be added for summary quality,
 but grounding is checked by code.
+
+Evidence addressing: an evidence item's `field` is a path into the named tool's JSON output
+("risk_score", "top_reasons[0].value", "neighbours[0].risk_score"). A top-reason feature name
+("local_52") is accepted as shorthand for that reason's value. With allow_paths=False only
+top-level keys and feature names resolve: the stricter v1 rule, kept for comparison.
+
+Every evidence item gets a label, so failures can be counted by cause (error analysis):
+  ok               the value at the path equals the reported value
+  value_mismatch   the path resolves in the named tool, but the value differs
+  wrong_tool       the path does not resolve in the named tool but does in another one
+  bad_path         the path resolves in no tool output
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from statistics import mean
 from typing import Any
@@ -17,6 +29,10 @@ from cryptoaml.agent.schema import ACTION_FOR_LEVEL, InvestigationReport, expect
 from cryptoaml.agent.tools import InvestigationContext
 
 NUM = re.compile(r"-?\d+(?:\.\d+)?")
+PATH = re.compile(r"^[A-Za-z_]\w*(?:\[\d+\]|\.[A-Za-z_]\w*)*$")
+STEP = re.compile(r"\[(\d+)\]|\.?([A-Za-z_]\w*)")
+TOOLS = ("get_transaction", "get_neighbours", "get_step_stats")
+MISSING = object()
 
 
 @dataclass
@@ -29,6 +45,7 @@ class ReportCheck:
     evidence_grounded: bool = False
     cites_top_reason: bool = False
     summary_numbers_grounded: bool = False
+    evidence_labels: tuple[str, ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -44,19 +61,59 @@ class ReportCheck:
         )
 
 
-def _tool_value(ctx: InvestigationContext, tool: str, field: str, tx: dict[str, Any]) -> Any:
+def resolve_path(obj: Any, path: str) -> Any:
+    """Follow "a.b[0].c" through nested dicts and lists; MISSING if any step fails."""
+    if not PATH.match(path):
+        return MISSING
+    cur = obj
+    for idx, key in STEP.findall(path):
+        if key:
+            if not isinstance(cur, dict) or key not in cur:
+                return MISSING
+            cur = cur[key]
+        else:
+            i = int(idx)
+            if not isinstance(cur, list) or i >= len(cur):
+                return MISSING
+            cur = cur[i]
+    return cur
+
+
+def _tool_output(ctx: InvestigationContext, tool: str, tx: dict[str, Any]) -> dict[str, Any] | None:
     if tool == "get_transaction":
-        if field in tx:
-            return tx[field]
+        return tx
+    if tool == "get_neighbours":
+        return ctx.get_neighbours(tx["tx_id"])
+    if tool == "get_step_stats":
+        return ctx.get_step_stats(tx["time_step"])
+    return None
+
+
+def _tool_value(ctx: InvestigationContext, tool: str, field: str, tx: dict[str, Any], allow_paths: bool = True) -> Any:
+    out = _tool_output(ctx, tool, tx)
+    if out is None:
+        return MISSING
+    if allow_paths:
+        value = resolve_path(out, field)
+    else:
+        value = out.get(field, MISSING)
+        if isinstance(value, dict | list):
+            value = MISSING
+    if value is MISSING and tool == "get_transaction":
         for r in tx["top_reasons"]:
             if r["feature"] == field:
                 return r["value"]
-        return None
-    if tool == "get_neighbours":
-        return ctx.get_neighbours(tx["tx_id"]).get(field)
-    if tool == "get_step_stats":
-        return ctx.get_step_stats(tx["time_step"]).get(field)
-    return None
+    return value
+
+
+def evidence_label(ctx: InvestigationContext, tx: dict[str, Any], e: Any, allow_paths: bool = True) -> str:
+    value = _tool_value(ctx, e.source_tool, e.field, tx, allow_paths)
+    if value is not MISSING:
+        return "ok" if _close(e.value, value) else "value_mismatch"
+    others = [t for t in TOOLS if t != e.source_tool]
+    if any(_tool_value(ctx, t, e.field, tx, allow_paths) is not MISSING for t in others):
+        return "wrong_tool"
+    return "bad_path"
 
 
 def _numbers(obj: Any) -> list[float]:
@@ -73,18 +130,23 @@ def _numbers(obj: Any) -> list[float]:
 
 
 def _close(a: Any, b: Any, tol: float = 1e-3) -> bool:
+    if isinstance(b, dict | list) or b is MISSING:
+        return False
     try:
         return abs(float(a) - float(b)) <= tol
     except (TypeError, ValueError):
         return str(a) == str(b)
 
 
-def check_report(ctx: InvestigationContext, tx_id: int, report: InvestigationReport | None) -> ReportCheck:
+def check_report(
+    ctx: InvestigationContext, tx_id: int, report: InvestigationReport | None, allow_paths: bool = True
+) -> ReportCheck:
     if report is None:
         return ReportCheck(tx_id=tx_id, schema_valid=False)
     tx = ctx.get_transaction(tx_id)
     level = expected_level(tx["risk_score"])
-    grounded = all(_close(e.value, _tool_value(ctx, e.source_tool, e.field, tx)) for e in report.evidence)
+    labels = tuple(evidence_label(ctx, tx, e, allow_paths) for e in report.evidence)
+    grounded = all(label == "ok" for label in labels)
     reason_features = {r["feature"] for r in tx["top_reasons"]}
     # Numbers the summary may mention: only those present in tool outputs (never the report's own claims).
     allowed_numbers = set(_numbers(tx))
@@ -100,10 +162,11 @@ def check_report(ctx: InvestigationContext, tx_id: int, report: InvestigationRep
         evidence_grounded=grounded,
         cites_top_reason=(not reason_features) or any(e.field in reason_features for e in report.evidence),
         summary_numbers_grounded=all(any(_close(n, a) for a in allowed_numbers) for n in summary_nums),
+        evidence_labels=labels,
     )
 
 
-def summarise(checks: list[ReportCheck], results: list[AgentResult]) -> dict[str, float]:
+def summarise(checks: list[ReportCheck], results: list[AgentResult]) -> dict[str, Any]:
     n = len(checks)
     if n == 0:
         return {}
@@ -122,4 +185,7 @@ def summarise(checks: list[ReportCheck], results: list[AgentResult]) -> dict[str
         "mean_tool_calls": mean(len(r.tool_calls) for r in results),
         "total_input_tokens": sum(r.input_tokens for r in results),
         "total_output_tokens": sum(r.output_tokens for r in results),
+        "schema_repairs": sum(r.repairs for r in results),
+        "evidence_items": sum(len(c.evidence_labels) for c in checks),
+        "evidence_labels": dict(Counter(lab for c in checks for lab in c.evidence_labels).most_common()),
     }
