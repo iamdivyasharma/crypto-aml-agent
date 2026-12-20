@@ -89,7 +89,7 @@ Scored with checker v3 (see "Auditing the checker" below). Prompt v2 was run on 
 | Offline baseline (rule-based) | 100% | 100% | 100% | 100% | 100% | 100% | <0.01 s |
 | Qwen2.5 3B (4-bit, Ollama, RTX 3050 laptop GPU), prompt v1 | 8% (4/50) | 41% (43/105) | 12% | 80% | 94% | 94% | 22 s |
 | Qwen2.5 3B, prompt v2 | **15% (3/20)** | **81% (65/80)** | **45%** | 65% | 55% | 100% (12 of 20 after the repair turn) | 10.7 s |
-| Qwen2.5-Coder 7B, prompt v2 | _running_ | | | | | | |
+| Qwen2.5-Coder 7B (Ollama), prompt v2 | **invalid run:** 0 tool calls in 20 reports (see below) | | | | | | 20.9 s |
 
 **Error analysis of the v1 run (105 evidence items in 47 valid reports):**
 
@@ -117,6 +117,15 @@ says 7.79%. v2 summaries are longer and state more numbers, so more of them cont
 errors (summaries fully grounded: 94% in v1, 55% in v2). Next: run a 7B model on the same 20
 transactions to separate model capacity from system design, and give the tools pre-computed
 fields (counts, percentages) so the model copies instead of computing.
+
+**A failed comparison that taught more than a passing one.** Qwen2.5-Coder 7B, run through Ollama
+on the same 20 transactions, made **zero tool calls**: its replies came back as plain text rather
+than structured tool calls, so it never read any data. The repair turn then asked for a schema-valid
+report with tools switched off, and the model produced 20 well-formatted guesses (78 of 80 evidence
+values wrong). Two fixes: a report written without any tool call is now rejected, never repaired;
+and `run_agent.py` runs a preflight (one forced tool call) and refuses to benchmark a model/server
+pair that cannot call tools. Model comparisons now start with a capability check. The raw reports
+stay in `reports/agent/qwen2.5-coder_7b-v2` as the record of this failure.
 
 ### Auditing the checker
 

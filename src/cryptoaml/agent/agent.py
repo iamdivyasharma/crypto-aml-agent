@@ -194,6 +194,19 @@ class OpenAIAgent:
     def name(self) -> str:
         return f"llm:{self.model}:prompt-{self.prompt_version}"
 
+    def supports_tool_calls(self) -> bool:
+        """Preflight: does this model, on this server, return a structured tool call at all?"""
+        ping = [{"type": "function", "function": {"name": "ping", "description": "Reply to a ping.",
+                                                  "parameters": {"type": "object", "properties": {}}}}]
+        try:
+            resp = self.client.chat.completions.create(
+                model=self.model, temperature=0, tools=ping,
+                messages=[{"role": "user", "content": "Call the ping tool now."}],
+            )
+        except Exception:
+            return False
+        return bool(resp.choices[0].message.tool_calls)
+
     def run(self, tx_id: int) -> AgentResult:
         start = time.perf_counter()
         messages: list[dict[str, Any]] = [
@@ -234,6 +247,12 @@ class OpenAIAgent:
                     messages.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)})
                 continue
             raw = msg.content or ""
+            if not calls:
+                # A report written without reading any tool output cannot be grounded. Never repair it
+                # into shape: that only produces a well-formatted guess (seen with a model whose
+                # runtime did not support tool calling: 20 of 20 reports, 0 tool calls).
+                err = "no tool calls: the model answered without reading any data"
+                return AgentResult(None, raw, calls, time.perf_counter() - start, in_tok, out_tok, err, repairs)
             try:
                 report = InvestigationReport.model_validate_json(_strip_fences(raw))
                 return AgentResult(report, raw, calls, time.perf_counter() - start, in_tok, out_tok, None, repairs)

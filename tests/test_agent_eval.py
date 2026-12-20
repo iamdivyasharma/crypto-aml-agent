@@ -132,7 +132,7 @@ def test_llm_agent_repairs_invalid_json_once(ctx_top):
 
 def test_llm_agent_gives_up_after_one_repair(ctx_top):
     ctx, top = ctx_top
-    client = FakeClient(["not json", "still not json"])
+    client = FakeClient([[("get_transaction", {"tx_id": top})], "not json", "still not json"])
     r = OpenAIAgent(ctx, model="fake", client=client).run(top)
     assert r.report is None and r.repairs == 1 and r.error.startswith("schema")
 
@@ -177,10 +177,10 @@ def test_runner_resumes_without_losing_reports(ctx_top, tmp_path):
 def test_repair_turn_requests_structured_output_without_tools(ctx_top):
     ctx, top = ctx_top
     good = OfflineAgent(ctx).run(top).report.model_dump_json()
-    client = FakeClient(['{"summary": 1.0}', good])
+    client = FakeClient([[("get_transaction", {"tx_id": top})], '{"summary": 1.0}', good])
     r = OpenAIAgent(ctx, model="fake", client=client).run(top)
     assert r.report is not None
-    first, repair = client.kwargs
+    _, first, repair = client.kwargs
     assert "tools" in first and "response_format" not in first
     assert "tools" not in repair and repair["response_format"]["type"] == "json_schema"
 
@@ -242,3 +242,18 @@ def test_checker_v3_fails_a_report_v2_passes(ctx_top):
     bad = good.model_copy(update={"evidence": [wrong_claim, *good.evidence[1:]]})
     assert check_report(ctx, top, bad, checker="v2").passed
     assert not check_report(ctx, top, bad, checker="v3").passed
+
+
+def test_report_without_any_tool_call_is_rejected_not_repaired(ctx_top):
+    ctx, top = ctx_top
+    good = OfflineAgent(ctx).run(top).report.model_dump_json()
+    client = FakeClient([good])
+    res = OpenAIAgent(ctx, model="m", client=client).run(top)
+    assert res.report is None and res.error.startswith("no tool calls")
+    assert res.repairs == 0 and len(client.seen) == 1
+
+
+def test_preflight_detects_missing_tool_support(ctx_top):
+    ctx, _ = ctx_top
+    assert not OpenAIAgent(ctx, model="m", client=FakeClient(["pong"])).supports_tool_calls()
+    assert OpenAIAgent(ctx, model="m", client=FakeClient([[("ping", {})]])).supports_tool_calls()

@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from cryptoaml.agent.agent import OfflineAgent, make_agent
@@ -29,6 +30,7 @@ def main() -> None:
     p.add_argument("--reports", type=Path, default=None, help="default: reports/agent/<model>-<prompt>")
     p.add_argument("--offline", action="store_true", help="run the rule-based baseline instead of an LLM")
     p.add_argument("--fresh", action="store_true", help="discard saved reports instead of resuming")
+    p.add_argument("--skip-preflight", action="store_true", help="skip the tool-calling check")
     args = p.parse_args()
 
     missing = [v for v in ("OPENAI_API_KEY", "OPENAI_MODEL") if not os.environ.get(v)]
@@ -48,6 +50,12 @@ def main() -> None:
     ctx = load_context(args.artifacts)
     agent = OfflineAgent(ctx) if args.offline else make_agent(ctx, prompt_version=args.prompt)
     model = "offline" if args.offline else os.environ["OPENAI_MODEL"]
+    if not args.offline and not args.skip_preflight and not agent.supports_tool_calls():
+        sys.exit(
+            f"{model} did not return a tool call on a simple test, so it cannot run this agent "
+            "(its reports would be guesses). With Ollama, check `ollama show <model>`: the "
+            "Capabilities list must include 'tools'. Use --skip-preflight to run anyway."
+        )
     out = args.reports or Path("reports/agent") / re.sub(r"[^\w.-]+", "_", f"{model}-{args.prompt}")
     print(f"agent={agent.name} -> {out}")
     summary = investigate(agent, ctx, investigation_ids(ctx, args.n), out, resume=not args.fresh)
