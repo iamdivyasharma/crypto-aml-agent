@@ -82,11 +82,14 @@ I tested three fixes, one for each question the failure raised. One worked; two 
 
 Each report is checked by code against the tool outputs (no LLM judge): valid schema, score copied, level and action follow the policy, every evidence value equals the tool value it cites, and every number in the summary appears in a tool output. The same 50 highest-risk test transactions are used for every agent.
 
-| Agent | Passes all checks | Evidence grounded | Summary numbers grounded | Valid JSON | Latency per report |
-| --- | --- | --- | --- | --- | --- |
-| Offline baseline (rule-based) | 100% | 100% | 100% | 100% | <0.01 s |
-| Qwen2.5 3B, local (Ollama, RTX 3050 laptop GPU), prompt v1 | **6%** | 8% | 78% | 94% | 22 s |
-| Qwen2.5 3B, prompt v2 | _run me_ | _run me_ | _run me_ | _run me_ | _run me_ |
+Scored with checker v3 (see "Auditing the checker" below). Prompt v2 was run on the first 20 of the same 50 transactions.
+
+| Agent | Passes all checks | Evidence items correct | Reports with all evidence grounded | Claim sentences match their values | Summary numbers grounded | Valid JSON | Latency per report |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Offline baseline (rule-based) | 100% | 100% | 100% | 100% | 100% | 100% | <0.01 s |
+| Qwen2.5 3B (4-bit, Ollama, RTX 3050 laptop GPU), prompt v1 | 8% (4/50) | 41% (43/105) | 12% | 80% | 94% | 94% | 22 s |
+| Qwen2.5 3B, prompt v2 | **15% (3/20)** | **81% (65/80)** | **45%** | 65% | 55% | 100% (12 of 20 after the repair turn) | 10.7 s |
+| Qwen2.5-Coder 7B, prompt v2 | _running_ | | | | | | |
 
 **Error analysis of the v1 run (105 evidence items in 47 valid reports):**
 
@@ -105,6 +108,35 @@ Also: 3 reports were invalid JSON, only 4 of 47 used `get_step_stats` evidence, 
 **Fixes in prompt v2** (`src/cryptoaml/agent/agent.py`): evidence `field` is a path (`top_reasons[0].value`, `neighbours[0].risk_score`), the four required evidence items are listed, tool descriptions list every returned field, explicit rules against guessing feature meanings and on comparisons, one automatic repair turn when the JSON is invalid, and tools that answer bad arguments (the 3B model once asked for `time_step="latest"`) with an error the model can correct instead of crashing the run.
 
 A first v2 run showed the addressing problem was fixed but exposed two new ones, both fixed: the 3B model often broke the output format (evidence without `value`, a number as the summary), so the repair turn now asks the server for JSON matching the report schema (structured outputs) with tools switched off; and `get_step_stats` returned zeros for a time step that does not exist, which the model then cited, so unknown steps are now an error. Lesson: a tool that answers bad input with plausible defaults is a grounding bug, even when every number is "copied exactly". The checker now accepts paths but still requires the exact value at that path; `scripts/recheck_reports.py` scores old reports under both rules, so the effect of the checker change and of the prompt change can be separated.
+
+**What prompt v2 fixed, and what it did not.** Evidence that pointed at non-existent fields or
+the wrong tool fell from 47 of 105 items to **zero**, and 81% of evidence values are now exactly
+right. What remains is the 3B model misreading numbers: in 9 of 20 reports it writes "2 of the
+neighbours are high risk" when the tool says 1, or a share such as "10%" or "20.3%" when the tool
+says 7.79%. v2 summaries are longer and state more numbers, so more of them contain one of these
+errors (summaries fully grounded: 94% in v1, 55% in v2). Next: run a 7B model on the same 20
+transactions to separate model capacity from system design, and give the tools pre-computed
+fields (counts, percentages) so the model copies instead of computing.
+
+### Auditing the checker
+
+The checker is code, and code has bugs. Reading reports by hand found two kinds:
+
+| Version | Change | Found by |
+| --- | --- | --- |
+| v1 | Original rules | |
+| v2 | **Too strict, fixed:** digits inside feature names (`local_52`) counted as claimed numbers; percentages ("7.79%" for 0.0779) and the documented 0.8 threshold rejected; a top reason cited by path (`top_reasons[0].value`, exactly as the v2 prompt asks) did not count as citing it | v2 reports failing although they followed the prompt |
+| v3 | **Too lenient, fixed:** an evidence item passed if its value was right even when its sentence contradicted it ("2 of the neighbours are high risk" with value 1) | v2 reports passing with visibly wrong sentences |
+
+| Run | Checker v1 | v2 | v3 |
+| --- | --- | --- | --- |
+| Prompt v1 (50 reports) | 5 pass | 6 | 4 |
+| Prompt v2 (20 reports) | 0 pass | 7 | 3 |
+
+`scripts/recheck_reports.py` rescores any saved run under all three versions. Lesson: when the
+output contract changes, change the evaluator in the same commit, and audit it against real
+outputs in both directions; a checker that is too lenient is worse than one that is too strict,
+because nobody investigates a pass.
 
 **Observation:** 49 of the 50 offline reports name the same top reason (`local_52`). SHAP reason codes dominated by one feature give an investigator little to work with; grouping correlated features and showing the top three would make reports more useful.
 

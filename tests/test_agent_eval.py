@@ -188,3 +188,57 @@ def test_repair_turn_requests_structured_output_without_tools(ctx_top):
 def test_unknown_time_step_is_an_error(ctx_top):
     ctx, _ = ctx_top
     assert "error" in ctx.get_step_stats(9999)
+
+
+def _with_summary(ctx, top, summary, checker="v2"):
+    good = OfflineAgent(ctx).run(top).report
+    return check_report(ctx, top, good.model_copy(update={"summary": summary}), checker=checker)
+
+
+def test_checker_v2_ignores_digits_inside_feature_names(ctx_top):
+    ctx, top = ctx_top
+    text = "The strongest driver is local_0 with value 1.234."
+    assert _with_summary(ctx, top, text).summary_numbers_grounded
+    assert not _with_summary(ctx, top, text, checker="v1").summary_numbers_grounded  # the old false negative
+
+
+def test_checker_v2_accepts_percentages_and_policy_threshold(ctx_top):
+    ctx, top = ctx_top
+    share = ctx.get_step_stats(ctx.get_transaction(top)["time_step"])["share_high_risk"]
+    text = f"{share * 100:.2f}% of transactions in this step have a risk score of 0.8 or higher."
+    assert _with_summary(ctx, top, text).summary_numbers_grounded
+
+
+def test_checker_v2_still_rejects_invented_numbers(ctx_top):
+    ctx, top = ctx_top
+    share = ctx.get_step_stats(ctx.get_transaction(top)["time_step"])["share_high_risk"]
+    wrong = round(share * 100 + 7.3, 1)
+    assert not _with_summary(ctx, top, f"{wrong}% of transactions in this step are high risk.").summary_numbers_grounded
+
+
+def test_checker_v2_counts_top_reason_cited_by_path(ctx_top):
+    ctx, top = ctx_top
+    item = Evidence(claim="Top reason value.", source_tool="get_transaction", field="top_reasons[0].value", value=1.234)
+    good = OfflineAgent(ctx).run(top).report.model_copy(update={"evidence": [item]})
+    assert check_report(ctx, top, good).cites_top_reason
+    assert not check_report(ctx, top, good, checker="v1").cites_top_reason
+
+
+def test_checker_v3_catches_claims_that_contradict_their_value():
+    from cryptoaml.agent.evaluate_agent import claim_matches_value
+
+    assert claim_matches_value("1 directly connected transactions are high risk.", 1)
+    assert claim_matches_value("7.8% of transactions have a risk score >= 0.8", 0.0779)
+    assert not claim_matches_value("2 of the neighbours are high risk", 1)
+    assert not claim_matches_value("10% of transactions have a risk score >= 0.8", 0.0779)
+    assert claim_matches_value("Strongest driver is local_52 with value -0.4882.", -0.4882)
+
+
+def test_checker_v3_fails_a_report_v2_passes(ctx_top):
+    ctx, top = ctx_top
+    good = OfflineAgent(ctx).run(top).report
+    first = good.evidence[0]
+    wrong_claim = first.model_copy(update={"claim": f"Risk score is {first.value + 0.5:.2f}."})
+    bad = good.model_copy(update={"evidence": [wrong_claim, *good.evidence[1:]]})
+    assert check_report(ctx, top, bad, checker="v2").passed
+    assert not check_report(ctx, top, bad, checker="v3").passed
