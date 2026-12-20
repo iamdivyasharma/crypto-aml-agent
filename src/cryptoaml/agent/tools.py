@@ -59,6 +59,9 @@ class InvestigationContext:
 
     def get_step_stats(self, time_step: int) -> dict[str, Any]:
         step = self.scored[self.scored["time_step"] == time_step]
+        if step.empty:
+            # An error, not zeros: silent defaults let the model cite numbers that describe nothing.
+            return {"error": f"unknown time_step {time_step}; use the time_step returned by get_transaction"}
         return {
             "time_step": int(time_step),
             "n_transactions": len(step),

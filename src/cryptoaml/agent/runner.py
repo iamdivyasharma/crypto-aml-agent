@@ -30,11 +30,39 @@ def investigation_ids(ctx: InvestigationContext, n: int | None = None) -> list[i
     return ids[:n] if n else ids
 
 
-def investigate(agent: Any, ctx: InvestigationContext, tx_ids: list[int], out_dir: Path) -> dict[str, Any]:
+def _done_rows(path: Path) -> dict[int, dict[str, Any]]:
+    rows = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try:
+                row = json.loads(line)
+                rows[int(row["tx_id"])] = row
+            except (json.JSONDecodeError, KeyError, ValueError):
+                continue  # a line cut off by an interrupted run
+    return rows
+
+
+def investigate(
+    agent: Any, ctx: InvestigationContext, tx_ids: list[int], out_dir: Path, resume: bool = False
+) -> dict[str, Any]:
+    """With resume=True, transactions already in sample_reports.jsonl are kept and skipped, so a
+    stopped run continues where it left off. The summary covers every transaction in tx_ids."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "sample_reports.jsonl"
+    done = _done_rows(path) if resume else {}
+    if done:
+        print(f"resuming: {len(done)} reports already saved")
+    path.write_text("".join(json.dumps(done[t]) + "\n" for t in tx_ids if t in done))
     results, checks = [], []
-    with (out_dir / "sample_reports.jsonl").open("w") as f:
+    for t in tx_ids:
+        if t in done:
+            r, c = _from_row(ctx, done[t])
+            results.append(r)
+            checks.append(c)
+    with path.open("a") as f:
         for i, tx_id in enumerate(tx_ids, 1):
+            if tx_id in done:
+                continue
             r = agent.run(int(tx_id))
             c = check_report(ctx, int(tx_id), r.report)
             results.append(r)
@@ -57,8 +85,23 @@ def investigate(agent: Any, ctx: InvestigationContext, tx_ids: list[int], out_di
                 print(f"[{i}/{len(tx_ids)}] tx {tx_id}: {'pass' if c.passed else 'fail'} ({r.latency_s:.1f} s)")
     summary = {
         "agent": agent.name,
+        "resumed_reports": len(done),
         **summarise(checks, results),
         "tool_errors": sum(1 for r in results for x in r.tool_calls if x.get("error")),
     }
     (out_dir / "agent_eval.json").write_text(json.dumps(summary, indent=2))
     return summary
+
+
+def _from_row(ctx: InvestigationContext, row: dict[str, Any]) -> tuple[Any, Any]:
+    """Rebuild a result and re-check a saved report (used when resuming)."""
+    from cryptoaml.agent.agent import AgentResult
+    from cryptoaml.agent.schema import InvestigationReport
+
+    report = InvestigationReport.model_validate(row["report"]) if row.get("report") else None
+    calls = [{"name": n, "args": {}} for n in row.get("tool_calls", [])]
+    calls += [{"name": "?", "args": {}, "error": e} for e in row.get("tool_errors", [])]
+    result = AgentResult(
+        report, row.get("raw", ""), calls, row.get("latency_s", 0.0), 0, 0, row.get("error"), row.get("repairs", 0)
+    )
+    return result, check_report(ctx, int(row["tx_id"]), report)

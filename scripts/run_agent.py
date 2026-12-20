@@ -28,6 +28,7 @@ def main() -> None:
     p.add_argument("--n", type=int, default=50)
     p.add_argument("--reports", type=Path, default=None, help="default: reports/agent/<model>-<prompt>")
     p.add_argument("--offline", action="store_true", help="run the rule-based baseline instead of an LLM")
+    p.add_argument("--fresh", action="store_true", help="discard saved reports instead of resuming")
     args = p.parse_args()
 
     missing = [v for v in ("OPENAI_API_KEY", "OPENAI_MODEL") if not os.environ.get(v)]
@@ -49,7 +50,7 @@ def main() -> None:
     model = "offline" if args.offline else os.environ["OPENAI_MODEL"]
     out = args.reports or Path("reports/agent") / re.sub(r"[^\w.-]+", "_", f"{model}-{args.prompt}")
     print(f"agent={agent.name} -> {out}")
-    summary = investigate(agent, ctx, investigation_ids(ctx, args.n), out)
+    summary = investigate(agent, ctx, investigation_ids(ctx, args.n), out, resume=not args.fresh)
     print(json.dumps(summary, indent=2))
 
 

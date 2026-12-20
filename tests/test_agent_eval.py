@@ -100,6 +100,7 @@ class FakeClient:
 
     def _create(self, **kwargs):
         self.seen.append(kwargs["messages"][-1])
+        self.kwargs = [*getattr(self, "kwargs", []), kwargs]
         reply = self.replies.pop(0)
         usage = SimpleNamespace(prompt_tokens=10, completion_tokens=5)
         if isinstance(reply, list):  # tool calls
@@ -151,3 +152,39 @@ def test_agent_recovers_after_a_bad_tool_call(ctx_top):
     r = OpenAIAgent(ctx, model="fake", client=client).run(top)
     assert r.report is not None
     assert r.tool_calls[0]["error"] and "whole numbers" in r.tool_calls[0]["error"]
+
+
+def test_runner_resumes_without_losing_reports(ctx_top, tmp_path):
+    from cryptoaml.agent.runner import investigate
+
+    ctx, top = ctx_top
+    others = [int(t) for t in ctx.scored["txId"].head(2)]
+    ids = [top, *others]
+    investigate(OfflineAgent(ctx), ctx, ids[:2], tmp_path)
+    calls = []
+
+    class Counting(OfflineAgent):
+        def run(self, tx_id):
+            calls.append(tx_id)
+            return super().run(tx_id)
+
+    summary = investigate(Counting(ctx), ctx, ids, tmp_path, resume=True)
+    assert calls == ids[2:]
+    assert summary["resumed_reports"] == 2 and summary["n_reports"] == 3
+    assert len((tmp_path / "sample_reports.jsonl").read_text().splitlines()) == 3
+
+
+def test_repair_turn_requests_structured_output_without_tools(ctx_top):
+    ctx, top = ctx_top
+    good = OfflineAgent(ctx).run(top).report.model_dump_json()
+    client = FakeClient(['{"summary": 1.0}', good])
+    r = OpenAIAgent(ctx, model="fake", client=client).run(top)
+    assert r.report is not None
+    first, repair = client.kwargs
+    assert "tools" in first and "response_format" not in first
+    assert "tools" not in repair and repair["response_format"]["type"] == "json_schema"
+
+
+def test_unknown_time_step_is_an_error(ctx_top):
+    ctx, _ = ctx_top
+    assert "error" in ctx.get_step_stats(9999)
