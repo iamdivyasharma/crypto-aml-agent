@@ -2,7 +2,7 @@
 
 Detects illicit Bitcoin transactions with graph features and gradient boosting, explains every flag with SHAP, and hands high-risk cases to an LLM investigation agent whose reports are checked automatically for invented numbers.
 
-**Key findings (real Elliptic data, time-based split)**
+**Key findings (real Elliptic data, time-based split)** · business version: [REPORT.md](REPORT.md)
 
 - **94% precision at a 5% analyst review budget** (XGBoost, illicit F1 0.79), in line with the dataset paper's random-forest baseline; a graph neural network scored lower (F1 0.65).
 - **The model collapses after a dark-market shutdown at step 43** (F1 0.76-0.96 before, near 0 after), hidden by the headline average.
@@ -165,6 +165,36 @@ output contract changes, change the evaluator in the same commit, and audit it a
 outputs in both directions; a checker that is too lenient is worse than one that is too strict,
 because nobody investigates a pass.
 
+### Self-improving agent: learning from code-scored reports
+
+The 7B model passes 20/20 but is 3.5x slower than the 3B. Can the 3B learn to write reports that
+pass, from its own scored attempts, with no human labels? (`src/cryptoaml/learning/`,
+`notebooks/kaggle_learning_loop.ipynb`, one Kaggle T4.)
+
+```mermaid
+flowchart LR
+  E[Episodes: frozen tool outputs] --> S[Sample reports: student 3B x6, teacher 7B x2]
+  S --> R[Reward = checker v3, code only]
+  R --> F[SFT on passing reports]
+  F --> P[Sample the SFT model]
+  P --> D[DPO on pass vs fail pairs]
+  D --> G{Gate: more held-out passes, no check worse}
+  G -- yes --> M[Promote]
+  G -- no --> K[Keep current model]
+```
+
+| Design choice | Why |
+| --- | --- |
+| Episodes freeze the three tool outputs | Every model already called the tools correctly; all failures were in the written report. Freezing makes runs reproducible and lets scoring run on a GPU box without the dataset |
+| Reward is the checker, not an LLM judge | Verifiable: a report passes only if every number, level, action and claim matches the tool outputs. Pass = 1.0; a failure scores below 0.5 by the share of checks it passes, so near-misses rank above garbage |
+| SFT data = passing reports, the student's own first | Rejection sampling keeps text the model can already produce; teacher reports fill transactions the student never got right |
+| DPO pairs from the SFT model's own failures | On-policy: the pairs show the model the mistakes it actually makes now. Near-misses first (e.g. a misread count), since they differ from a pass in one detail |
+| DPO loss written by hand (`train.py`) | `-log sigmoid(beta * ((pi_c - ref_c) - (pi_r - ref_r)))`, reference = SFT model with the new adapter switched off |
+| Separate splits, fixed before training | Train: 300 new transactions (50% high, 25% medium, 25% low risk). Held out: the same 20 used for every model above, plus 30 dev |
+| Promotion gate | Promote only if the candidate passes more held-out reports and no single check drops by more than one report, so a model cannot trade one rule for another |
+
+Results: _run me_ (Kaggle notebook; table written by `python -m cryptoaml.learning.report`).
+
 **Observation:** 49 of the 50 offline reports name the same top reason (`local_52`). SHAP reason codes dominated by one feature give an investigator little to work with; grouping correlated features and showing the top three would make reports more useful.
 
 ## What it does
@@ -181,6 +211,16 @@ because nobody investigates a pass.
 10. **Ethereum module:** pulls ERC-20 `Transfer` and `Approval` event logs for any address through standard JSON-RPC (`eth_getLogs`, chunked by block range, de-duplicated by transaction and log index) and turns them into behavioural features: fan-in/fan-out, pass-through share (funds leaving within N blocks of arriving), unlimited approvals and distinct spenders (the pattern wallet drainers exploit), activity span and timing.
 
 ## Run it
+
+**API in Docker** (after a pipeline run has written `artifacts/`):
+
+```bash
+docker build -t crypto-aml-agent .
+docker run -p 8000:8000 -v "$PWD/artifacts:/app/artifacts:ro" crypto-aml-agent   # then GET /transactions/<id>
+```
+
+**Experiment tracking:** `pip install -e ".[track]"`, then `MLFLOW_TRACKING_URI=sqlite:///mlflow.db python scripts/run_pipeline.py --raw-dir data/raw --track` logs parameters, every model's F1 and PR-AUC, the review-budget metrics and the report files; compare runs with `mlflow ui --backend-store-uri sqlite:///mlflow.db`.
+
 
 ```bash
 uv sync --all-extras

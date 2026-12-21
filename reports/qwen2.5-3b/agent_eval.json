@@ -1,0 +1,16 @@
+{
+  "agent": "openai",
+  "n_reports": 50,
+  "pass_rate": 0.06,
+  "schema_valid_rate": 0.94,
+  "score_match_rate": 0.94,
+  "level_consistent_rate": 0.94,
+  "action_consistent_rate": 0.94,
+  "evidence_grounded_rate": 0.08,
+  "cites_top_reason_rate": 0.42,
+  "summary_numbers_grounded_rate": 0.78,
+  "mean_latency_s": 22.144458717999512,
+  "mean_tool_calls": 2.72,
+  "total_input_tokens": 94289,
+  "total_output_tokens": 17016
+}

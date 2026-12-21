@@ -26,3 +26,12 @@ jobs:
           print(a)
           sys.exit(0 if a['pass_rate'] >= 0.95 else 1)
           "
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the API image
+        run: docker build -t crypto-aml-agent .
+      - name: Smoke-test the image
+        run: docker run --rm crypto-aml-agent python -c "import cryptoaml.api; print('import ok')"

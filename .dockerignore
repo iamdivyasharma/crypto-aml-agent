@@ -1,0 +1,10 @@
+.git
+.venv
+data
+artifacts
+reports
+learning
+runs
+notebooks
+**/__pycache__
+*.zip

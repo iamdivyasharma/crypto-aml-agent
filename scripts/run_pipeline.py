@@ -30,6 +30,7 @@ from cryptoaml.features import GRAPH_COLS, add_graph_features
 from cryptoaml.gnn import build_sign_mlp, oversample_minority, propagate
 from cryptoaml.models import TRAIN_LAST_STEP, build_models, pick_threshold_by_budget, temporal_split
 from cryptoaml.rolling import pooled_f1, rolling_f1, static_counts
+from cryptoaml.tracking import headline_metrics, log_run
 
 FEATURE_SETS = {
     "local": LOCAL_COLS,
@@ -50,6 +51,7 @@ def main() -> None:
     ap.add_argument("--known-break", type=int, default=43, help="time step of the known market shutdown")
     ap.add_argument("--label-delay", type=int, default=0, help="steps before labels arrive, for rolling retraining")
     ap.add_argument("--skip-rolling", action="store_true", help="skip the rolling-retraining experiment (slow)")
+    ap.add_argument("--track", action="store_true", help="log params, metrics and reports to MLflow")
     args = ap.parse_args()
     reports, artifacts = Path(args.reports), Path(args.artifacts)
     reports.mkdir(parents=True, exist_ok=True)
@@ -185,6 +187,16 @@ def main() -> None:
     }
     (reports / "results.json").write_text(json.dumps(results_json, indent=2))
     (reports / "results.md").write_text(render_markdown(results_json, by_step))
+    run_id = log_run(
+        f"{FINAL_MODEL[0]}-{ds.source}",
+        {"data": ds.source, "final_model": FINAL_MODEL[0], "features": FINAL_MODEL[1], "review_rate": args.review_rate,
+         "label_delay": args.label_delay, "known_break": args.known_break},
+        headline_metrics(results_json),
+        [reports / "results.json", reports / "results.md", reports / "agent_eval.json"],
+        enabled=args.track or None,
+    )
+    if run_id:
+        print(f"MLflow run {run_id}")
     print(json.dumps(agent_summary, indent=2))
     print(f"done in {results_json['runtime_s']} s -> {reports}/results.md")
 

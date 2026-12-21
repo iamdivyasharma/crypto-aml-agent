@@ -8,3 +8,7 @@ data/raw/*
 !data/raw/.gitkeep
 artifacts/
 reports/synthetic/
+
+# frozen episodes for the learning loop (derived from the dataset; not published)
+/learning/
+/runs/
