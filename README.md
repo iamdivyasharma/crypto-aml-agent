@@ -193,7 +193,7 @@ flowchart LR
 | Separate splits, fixed before training | Train: 300 new transactions (50% high, 25% medium, 25% low risk). Held out: the same 20 used for every model above, plus 30 dev |
 | Promotion gate | Promote only if the candidate passes more held-out reports and no single check drops by more than one report, so a model cannot trade one rule for another |
 
-Results: _run me_ (Kaggle notebook; table written by `python -m cryptoaml.learning.report`).
+**Status:** pipeline built and tested on CPU (scoring from frozen episodes matches the live checker on 50/50 reports; data building and the promotion gate are unit-tested). The GPU run (sampling, SFT, DPO, held-out evaluation) has not been run yet; `notebooks/kaggle_learning_loop.ipynb` runs it end to end on one T4.
 
 **Observation:** 49 of the 50 offline reports name the same top reason (`local_52`). SHAP reason codes dominated by one feature give an investigator little to work with; grouping correlated features and showing the top three would make reports more useful.
 
